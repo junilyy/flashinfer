@@ -22,6 +22,7 @@
 #include <cuda_runtime.h>
 
 #include <atomic>
+#include <cstdlib>
 #include <cstdint>
 #include <iostream>
 #include <type_traits>
@@ -112,6 +113,51 @@
 
 #define DISPATCH_CTA_TILE_Q(cta_tile_q, CTA_TILE_Q, ...)   \
   switch (cta_tile_q) {                                    \
+    case 256: {                                            \
+      constexpr uint32_t CTA_TILE_Q = 256;                 \
+      __VA_ARGS__                                          \
+      break;                                               \
+    }                                                      \
+    case 240: {                                            \
+      constexpr uint32_t CTA_TILE_Q = 240;                 \
+      __VA_ARGS__                                          \
+      break;                                               \
+    }                                                      \
+    case 224: {                                            \
+      constexpr uint32_t CTA_TILE_Q = 224;                 \
+      __VA_ARGS__                                          \
+      break;                                               \
+    }                                                      \
+    case 208: {                                            \
+      constexpr uint32_t CTA_TILE_Q = 208;                 \
+      __VA_ARGS__                                          \
+      break;                                               \
+    }                                                      \
+    case 192: {                                            \
+      constexpr uint32_t CTA_TILE_Q = 192;                 \
+      __VA_ARGS__                                          \
+      break;                                               \
+    }                                                      \
+    case 176: {                                            \
+      constexpr uint32_t CTA_TILE_Q = 176;                 \
+      __VA_ARGS__                                          \
+      break;                                               \
+    }                                                      \
+    case 160: {                                            \
+      constexpr uint32_t CTA_TILE_Q = 160;                 \
+      __VA_ARGS__                                          \
+      break;                                               \
+    }                                                      \
+    case 144: {                                            \
+      constexpr uint32_t CTA_TILE_Q = 144;                 \
+      __VA_ARGS__                                          \
+      break;                                               \
+    }                                                      \
+    case 32: {                                             \
+      constexpr uint32_t CTA_TILE_Q = 32;                  \
+      __VA_ARGS__                                          \
+      break;                                               \
+    }                                                      \
     case 128: {                                            \
       constexpr uint32_t CTA_TILE_Q = 128;                 \
       __VA_ARGS__                                          \
@@ -119,6 +165,26 @@
     }                                                      \
     case 64: {                                             \
       constexpr uint32_t CTA_TILE_Q = 64;                  \
+      __VA_ARGS__                                          \
+      break;                                               \
+    }                                                      \
+    case 112: {                                            \
+      constexpr uint32_t CTA_TILE_Q = 112;                 \
+      __VA_ARGS__                                          \
+      break;                                               \
+    }                                                      \
+    case 96: {                                             \
+      constexpr uint32_t CTA_TILE_Q = 96;                  \
+      __VA_ARGS__                                          \
+      break;                                               \
+    }                                                      \
+    case 80: {                                             \
+      constexpr uint32_t CTA_TILE_Q = 80;                  \
+      __VA_ARGS__                                          \
+      break;                                               \
+    }                                                      \
+    case 48: {                                             \
+      constexpr uint32_t CTA_TILE_Q = 48;                  \
       __VA_ARGS__                                          \
       break;                                               \
     }                                                      \
@@ -382,6 +448,11 @@ inline void DebugPrintCUDAArray(T* device_ptr, size_t size, std::string prefix =
 }
 
 inline uint32_t FA2DetermineCtaTileQ(int64_t avg_packed_qo_len, uint32_t head_dim) {
+  const char* force_cta_tile_q = std::getenv("FLASHINFER_FORCE_CTA_TILE_Q");
+  if (force_cta_tile_q != nullptr && force_cta_tile_q[0] != '\0') {
+    return static_cast<uint32_t>(std::strtoul(force_cta_tile_q, nullptr, 10));
+  }
+
   if (avg_packed_qo_len > 64 && head_dim < 256) {
     return 128;
   } else {

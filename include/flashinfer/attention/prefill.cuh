@@ -17,6 +17,7 @@
 #define FLASHINFER_PREFILL_CUH_
 
 #include <cooperative_groups.h>
+#include <cstdlib>
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
@@ -52,9 +53,30 @@ using mma::MMAMode;
 
 constexpr uint32_t WARP_SIZE = 32;
 
+inline uint32_t MaybeForceNumMmaKV(uint32_t auto_num_mma_kv, uint32_t num_warps_kv) {
+  const char* force_num_mma_kv = std::getenv("FLASHINFER_FORCE_NUM_MMA_KV");
+  if (force_num_mma_kv != nullptr && force_num_mma_kv[0] != '\0') {
+    return static_cast<uint32_t>(std::strtoul(force_num_mma_kv, nullptr, 10));
+  }
+
+  const char* force_cta_tile_kv = std::getenv("FLASHINFER_FORCE_CTA_TILE_KV");
+  if (force_cta_tile_kv != nullptr && force_cta_tile_kv[0] != '\0') {
+    const uint32_t cta_tile_kv =
+        static_cast<uint32_t>(std::strtoul(force_cta_tile_kv, nullptr, 10));
+    const uint32_t mma_tile_kv = num_warps_kv * 16;
+    if (mma_tile_kv != 0 && cta_tile_kv % mma_tile_kv == 0) {
+      return cta_tile_kv / mma_tile_kv;
+    }
+  }
+
+  return auto_num_mma_kv;
+}
+
 constexpr uint32_t get_num_warps_q(const uint32_t cta_tile_q) {
-  if (cta_tile_q > 16) {
+  if (cta_tile_q % 64 == 0) {
     return 4;
+  } else if (cta_tile_q % 32 == 0) {
+    return 2;
   } else {
     return 1;
   }
@@ -65,11 +87,7 @@ constexpr uint32_t get_num_warps_kv(const uint32_t cta_tile_kv) {
 }
 
 constexpr uint32_t get_num_mma_q(const uint32_t cta_tile_q) {
-  if (cta_tile_q > 64) {
-    return 2;
-  } else {
-    return 1;
-  }
+  return cta_tile_q / (get_num_warps_q(cta_tile_q) * 16);
 }
 
 template <uint32_t NUM_WARPS_KV, uint32_t CTA_TILE_Q, uint32_t CTA_TILE_KV, uint32_t HEAD_DIM_QK,
@@ -134,7 +152,7 @@ struct KernelTraits {
     return ((NUM_MMA_D_VO < 4) || (NUM_MMA_D_VO == 4 && NUM_MMA_KV % 2 == 1) ||
             (POS_ENCODING_MODE == PosEncodingMode::kRoPELlama && NUM_MMA_D_VO > 4 &&
              NUM_MMA_D_VO % (2 * NUM_WARPS_Q) != 0) ||
-            (NUM_MMA_Q * (8 * NUM_MMA_D_VO + 2 * sizeof(DTypeQKAccum) * NUM_MMA_KV) >= 256) ||
+            (NUM_MMA_Q * (8 * NUM_MMA_D_VO + 2 * sizeof(DTypeQKAccum) * NUM_MMA_KV) >= 512) ||
             (sizeof(DTypeKV) == 1 && NUM_MMA_KV * 2 % NUM_WARPS_Q != 0) ||
             (sizeof(DTypeKV) == 1 && POS_ENCODING_MODE == PosEncodingMode::kRoPELlama));
   }
@@ -1641,7 +1659,9 @@ cudaError_t SinglePrefillWithKVCacheDispatched(Params params, typename Params::D
         ((HEAD_DIM_QK + HEAD_DIM_VO) * 16 * NUM_WARPS_KV * sizeof(DTypeKV));
 
     // control NUM_MMA_KV for maximum warp occupancy
-    DISPATCH_NUM_MMA_KV(min(max_num_mma_kv_smem, max_num_mma_kv_reg), NUM_MMA_KV, {
+    DISPATCH_NUM_MMA_KV(
+        MaybeForceNumMmaKV(min(max_num_mma_kv_smem, max_num_mma_kv_reg), NUM_WARPS_KV),
+        NUM_MMA_KV, {
       using KTraits =
           KernelTraits<MASK_MODE, CTA_TILE_Q, NUM_MMA_Q, NUM_MMA_KV, NUM_MMA_D_QK, NUM_MMA_D_VO,
                        NUM_WARPS_Q, NUM_WARPS_KV, POS_ENCODING_MODE, DTypeQ, DTypeKV, DTypeO,
@@ -2472,7 +2492,8 @@ cudaError_t BatchPrefillWithRaggedKVCacheDispatched(Params params, typename Para
       (max_smem_per_threadblock - CTA_TILE_Q * HEAD_DIM_QK * sizeof(DTypeQ)) /
       ((HEAD_DIM_QK + HEAD_DIM_VO) * 16 * NUM_WARPS_KV * sizeof(DTypeKV));
 
-  DISPATCH_NUM_MMA_KV(min(max_num_mma_kv_smem, max_num_mma_kv_reg), NUM_MMA_KV, {
+  DISPATCH_NUM_MMA_KV(
+      MaybeForceNumMmaKV(min(max_num_mma_kv_smem, max_num_mma_kv_reg), NUM_WARPS_KV), NUM_MMA_KV, {
     using KTraits =
         KernelTraits<MASK_MODE, CTA_TILE_Q, NUM_MMA_Q, NUM_MMA_KV, NUM_MMA_D_QK, NUM_MMA_D_VO,
                      NUM_WARPS_Q, NUM_WARPS_KV, POS_ENCODING_MODE, DTypeQ, DTypeKV, DTypeO,
@@ -2598,7 +2619,8 @@ cudaError_t BatchPrefillWithPagedKVCacheDispatched(Params params, typename Param
       (max_smem_per_threadblock - CTA_TILE_Q * HEAD_DIM_QK * sizeof(DTypeQ)) /
       ((HEAD_DIM_QK + HEAD_DIM_VO) * 16 * NUM_WARPS_KV * sizeof(DTypeKV));
 
-  DISPATCH_NUM_MMA_KV(min(max_num_mma_kv_smem, max_num_mma_kv_reg), NUM_MMA_KV, {
+  DISPATCH_NUM_MMA_KV(
+      MaybeForceNumMmaKV(min(max_num_mma_kv_smem, max_num_mma_kv_reg), NUM_WARPS_KV), NUM_MMA_KV, {
     using KTraits =
         KernelTraits<MASK_MODE, CTA_TILE_Q, NUM_MMA_Q, NUM_MMA_KV, NUM_MMA_D_QK, NUM_MMA_D_VO,
                      NUM_WARPS_Q, NUM_WARPS_KV, POS_ENCODING_MODE, DTypeQ, DTypeKV, DTypeO,
